@@ -195,43 +195,45 @@ def get_database_url():
         logger.info("DATABASE_URL found in environment")
         return db_url
 
-    fallback = os.getenv("DATABASE_URL_FALLBACK", "sqlite:///tmp/habit_streak.db")
-    logger.info("Using fallback database: " + fallback)
-    return fallback
+    logger.info("No DATABASE_URL found, will use fallback")
+    return None
 
 
 def init_db(database_url=None):
     if database_url is None:
         database_url = get_database_url()
 
-    logger.info("Initializing database...")
+    # Try PostgreSQL first if available
+    if database_url:
+        logger.info("Attempting PostgreSQL connection...")
 
-    # Handle Railway PostgreSQL URL format
-    if database_url.startswith("postgres://"):
-        database_url = database_url.replace("postgres://", "postgresql://", 1)
-        logger.info("Converted postgres:// to postgresql://")
+        # Fix Railway URL format
+        if database_url.startswith("postgres://"):
+            database_url = database_url.replace("postgres://", "postgresql://", 1)
 
-    # Add SSL mode for Railway PostgreSQL
-    if database_url.startswith("postgresql://") and "?" not in database_url:
-        database_url += "?sslmode=require"
-        logger.info("Added SSL requirement for PostgreSQL")
-    elif database_url.startswith("postgresql://") and "sslmode" not in database_url:
-        database_url += "&sslmode=require"
-        logger.info("Added SSL requirement for PostgreSQL")
+        # Add SSL for Railway
+        if database_url.startswith("postgresql://"):
+            if "?" not in database_url:
+                database_url += "?sslmode=require"
+            elif "sslmode" not in database_url:
+                database_url += "&sslmode=require"
 
-    try:
-        engine = create_engine(database_url)
-        Base.metadata.create_all(engine)
-        logger.info("Database initialized successfully")
-        return sessionmaker(bind=engine)
-    except Exception as e:
-        logger.error("Failed to connect to PostgreSQL: " + str(e))
-        logger.info("Falling back to SQLite...")
-        fallback_url = "sqlite:///tmp/habit_streak.db"
-        engine = create_engine(fallback_url)
-        Base.metadata.create_all(engine)
-        logger.info("SQLite fallback initialized")
-        return sessionmaker(bind=engine)
+        try:
+            engine = create_engine(database_url, connect_args={"connect_timeout": 5})
+            # Test connection
+            conn = engine.connect()
+            conn.close()
+            logger.info("PostgreSQL connected successfully!")
+            Base.metadata.create_all(engine)
+            return sessionmaker(bind=engine)
+        except Exception as e:
+            logger.error("PostgreSQL failed: " + str(e))
+
+    # Fallback to in-memory SQLite (always works, data lost on restart)
+    logger.info("Using in-memory SQLite (data will be lost on restart)")
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine)
 
 
 def seed_achievements(session):
